@@ -1,0 +1,50 @@
+name: Our own tiles of Britain, Ireland and Germany's east
+
+# One-off (22 December 2026): six squares from our builds of 7 and 8 December in place of brouter.de's,
+# put back together from this branch's parts and held to their checksums. As the build publishes a tile:
+# the new one uploaded beside the old, its size checked, the names swapped, and only then the old deleted.
+on:
+  push:
+    branches: [own-tiles-1305]
+    paths: [.github/workflows/own-tiles.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Put the six tiles in place
+        run: |
+          set -euo pipefail
+          cd parts
+          for square in W5_N60 W10_N55 W10_N50 W5_N55 W5_N50 E10_N50; do cat "$square".rd5.?? > "$square.rd5"; done
+          sha256sum -c sha256.txt
+          tag=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          asset() { gh api "repos/$REPO/releases/tags/$tag" --jq ".assets[] | select(.name == \"$1\") | .$2"; }
+          for square in W5_N60 W10_N55 W10_N50 W5_N55 W5_N50 E10_N50; do
+            size=$(stat -c %s "$square.rd5")
+            old=$(asset "$square.rd5" id)
+            before=$(asset "$square.rd5" size)
+            if [ "$before" = "$size" ]; then echo "$square is ours already"; continue; fi
+            mv "$square.rd5" "$square.next.rd5"
+            gh release upload "$tag" "$square.next.rd5" --repo "$REPO" --clobber
+            new=$(asset "$square.next.rd5" id)
+            [ "$(asset "$square.next.rd5" size)" = "$size" ] || { echo "::error::$square was not uploaded whole"; exit 1; }
+            [ -z "$old" ] || gh api -X PATCH "repos/$REPO/releases/assets/$old" -f name="$square.old.rd5" > /dev/null
+            if ! gh api -X PATCH "repos/$REPO/releases/assets/$new" -f name="$square.rd5" > /dev/null; then
+              [ -z "$old" ] || gh api -X PATCH "repos/$REPO/releases/assets/$old" -f name="$square.rd5" > /dev/null
+              echo "::error::$square could not be put in place; the old one is back"; exit 1
+            fi
+            [ -z "$old" ] || gh api -X DELETE "repos/$REPO/releases/assets/$old"
+            echo "$square: ${before:-no} bytes before, $size now"
+          done
+          cd ..
+          { gh api "repos/$REPO/releases/tags/$tag" --jq .body; echo; cat notes.md; } > body.md
+          gh api -X PATCH "repos/$REPO/releases/$(gh api "repos/$REPO/releases/tags/$tag" --jq .id)" -F body=@body.md > /dev/null
