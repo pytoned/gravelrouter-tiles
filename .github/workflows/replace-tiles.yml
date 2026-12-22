@@ -1,0 +1,52 @@
+name: Replace near-empty tiles
+
+# One-off (22 December 2026): four tiles of the latest release held next to no roads, slivers carried
+# along since October. Each is replaced with brouter.de's tile of the square until the monthly build
+# makes ours. As the build publishes a tile: the new one uploaded beside the old, its size checked,
+# the names swapped, and only then the old one deleted.
+on:
+  push:
+    branches: [fix/near-empty-tiles]
+
+permissions:
+  contents: write
+
+jobs:
+  replace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Replace the four tiles
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          asset() { gh api "repos/$REPO/releases/tags/$tag" --jq ".assets[] | select(.name == \"$1\") | .$2"; }
+          # The square and the least size a whole tile of it has, in bytes.
+          while read -r square least; do
+            file="$square.next.rd5"
+            curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+              -o "$file" "https://brouter.de/brouter/segments4/$square.rd5"
+            size=$(stat -c %s "$file")
+            [ "$size" -ge "$least" ] || { echo "::error::$square came as $size bytes"; exit 1; }
+            old=$(asset "$square.rd5" id)
+            before=$(asset "$square.rd5" size)
+            if [ -n "$old" ] && [ "$before" -ge "$least" ]; then echo "$square is whole already ($before bytes)"; continue; fi
+            gh release upload "$tag" "$file" --repo "$REPO" --clobber
+            new=$(asset "$file" id)
+            [ "$(asset "$file" size)" = "$size" ] || { echo "::error::$square was not uploaded whole"; exit 1; }
+            [ -z "$old" ] || gh api -X PATCH "repos/$REPO/releases/assets/$old" -f name="$square.old.rd5" > /dev/null
+            if ! gh api -X PATCH "repos/$REPO/releases/assets/$new" -f name="$square.rd5" > /dev/null; then
+              [ -z "$old" ] || gh api -X PATCH "repos/$REPO/releases/assets/$old" -f name="$square.rd5" > /dev/null
+              echo "::error::$square could not be put in place; the old one is back"; exit 1
+            fi
+            [ -z "$old" ] || gh api -X DELETE "repos/$REPO/releases/assets/$old"
+            echo "$square: $before bytes before, $size now"
+          done << 'TILES'
+          W5_N60 300000
+          W5_N55 24000000
+          W5_N50 130000000
+          E10_N50 115000000
+          TILES
